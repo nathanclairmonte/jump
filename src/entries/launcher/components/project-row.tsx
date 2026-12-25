@@ -57,7 +57,7 @@ export const ProjectRow = forwardRef<HTMLDivElement, ProjectRowProps>(
 				// marks the selected row: the action menu anchors to it and keyboard nav
 				// scrolls it into view, both by querying this marker.
 				data-action-anchor={selected ? "" : undefined}
-				onMouseEnter={onSelect}
+				onPointerMove={onSelect}
 				onClick={onLaunch}
 				className={cn(
 					"flex items-center gap-3 rounded-row px-3 py-[11px]",
