@@ -7,6 +7,7 @@ on:
       - '.github/workflows/pr-release.yml'
       - 'scripts/**'
       - 'docs/releasing.md'
+      - 'release-notes/**'
       - 'package.json'
       - 'src-tauri/tauri.conf.json'
 
@@ -18,6 +19,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          # the checkout is a merge commit, and its first parent is the base branch
+          fetch-depth: 2
+      - name: Require release notes with a version bump
+        run: python3 scripts/release.py check-notes --sha "$GITHUB_SHA" --before HEAD^1
       - name: Test release safety boundaries
         run: python3 -m unittest discover -s scripts/tests -v
       - name: Check signing shell scripts
