@@ -44,6 +44,13 @@ tasks:
     cmds:
       - bun run tauri build --bundles dmg
 
+  install:
+    desc: Install the latest macOS release into /Applications (or a local dmg via `task install -- path/to/Jump.dmg`)
+    dir: "{{.USER_WORKING_DIR}}"
+    platforms: [darwin]
+    cmds:
+      - bash "{{.TASKFILE_DIR}}/scripts/install-jump.sh" {{.CLI_ARGS}}
+
   mac:unq:
     desc: Clear Gatekeeper quarantine on the installed macOS app
     # unsigned downloads are quarantined per install, so every replacement needs clearing.

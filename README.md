@@ -53,6 +53,7 @@ bun install         # install dependencies
 task tauri:dev      # run the native development app
 task build:mac      # build the macOS DMG on macOS
 task build:win      # build the NSIS installer on Windows
+task install        # install the latest macOS release, or a DMG you name
 
 task check          # biome check (lint + format + import sort)
 task format         # biome format --write
