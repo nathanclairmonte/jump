@@ -1,0 +1,438 @@
+#!/usr/bin/env python3
+"""Builds, launches, inspects and stops an isolated Jump for verification on macOS."""
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = Path(
+    subprocess.run(
+        ["git", "-C", str(Path.cwd()), "rev-parse", "--show-toplevel"],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+)
+# every shared resource is keyed by checkout, so two worktrees can verify at the same time.
+TAG = hashlib.sha1(str(REPO).encode()).hexdigest()[:8]
+IDENTIFIER = f"com.nathanclairmonte.jump.verify.{TAG}"
+SOCKET = Path("/tmp") / (IDENTIFIER.replace(".", "_") + "_si.sock")
+
+TARGET = REPO / "src-tauri" / "target" / "verify"
+BINARY = TARGET / "debug" / "jump"
+DRIVER = TARGET / "axdrive"
+BACKGROUND = TARGET / "background.dylib"
+BUILD_INFO = TARGET / "build.json"
+
+SANDBOX = Path("/private/tmp") / f"jump-verify-{TAG}"
+HOME = SANDBOX / "home"
+CONFIG = HOME / "Library" / "Application Support" / "jump"
+PROJECTS = SANDBOX / "projects"
+OUTSIDE = SANDBOX / "outside"
+STATE = SANDBOX / "state.json"
+EDITOR_LOG = SANDBOX / "editor.log"
+OPEN_LOG = SANDBOX / "open.log"
+APP_LOG = SANDBOX / "app.log"
+INPUT_SOCKET = SANDBOX / "input.sock"
+# lives outside the sandbox, because `launch` wipes that.
+PREVIEW = TARGET / "preview.json"
+PREVIEW_PORT = 14300 + int(TAG, 16) % 500
+EVIDENCE = REPO / ".claude" / "scratch" / "verify-jump"
+
+# the default Ctrl+Alt+Space belongs to the user's installed Jump.
+HOTKEY = "Ctrl+Alt+Shift+F12"
+SEEDED_PROJECTS = 7
+
+
+def die(message):
+    sys.exit(f"jumpctl: {message}")
+
+
+def run(args, **kwargs):
+    result = subprocess.run(args, **kwargs)
+    if result.returncode != 0:
+        die(f"failed ({result.returncode}): {' '.join(map(str, args))}")
+
+
+def source_hash():
+    """Hashes every source the binary and its driver are built from, committed or not."""
+    listed = subprocess.run(
+        ["git", "-C", str(REPO), "ls-files", "-coz", "--exclude-standard", "--",
+         "src", "src-tauri", "launcher.html", "settings.html", "package.json", "bun.lock",
+         "vite.config.ts", "tsconfig.json"],
+        capture_output=True, check=True,
+    ).stdout.split(b"\0")
+    digest = hashlib.sha1()
+    for name in sorted(filter(None, listed)):
+        path = REPO / os.fsdecode(name)
+        digest.update(name + b"\0")
+        digest.update(path.read_bytes() if path.is_file() else b"deleted")
+    for source in (HERE / "axdrive.swift", HERE / "background.m"):
+        digest.update(source.read_bytes())
+    return digest.hexdigest()
+
+
+def read_json(path):
+    try:
+        return json.loads(path.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return None
+
+
+def command_of(pid):
+    return subprocess.run(
+        ["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True
+    ).stdout.strip()
+
+
+def running_pid():
+    """Returns our pid only while it is still our binary, so a recycled pid is never touched."""
+    state = read_json(STATE)
+    if not state:
+        return None
+    return state["pid"] if command_of(state["pid"]) == str(BINARY) else None
+
+
+def require_pid():
+    pid = running_pid()
+    if pid is None:
+        die("no verification instance is running. run `jumpctl launch`.")
+    return pid
+
+
+def app_env():
+    env = dict(os.environ)
+    env.update(
+        HOME=str(HOME),
+        # AppKit and WebKit resolve the home folder from this instead of HOME.
+        CFFIXED_USER_HOME=str(HOME),
+        PATH=f"{SANDBOX / 'bin'}:/usr/bin:/bin:/usr/sbin:/sbin",
+    )
+    # would turn off hide-on-blur, which is product behaviour.
+    env.pop("JUMP_DEBUG_KEEP_OPEN", None)
+    return env
+
+
+def input_env():
+    """Selects background input for both Jump and the driver, unless this is a foreground run."""
+    state = read_json(STATE)
+    return {} if state and state["foreground"] else {"JUMP_INPUT_SOCKET": str(INPUT_SOCKET)}
+
+
+# ---------------------------------------------------------------------------
+# build
+# ---------------------------------------------------------------------------
+
+
+def build(_args):
+    if running_pid():
+        die("an instance is running from this build. run `jumpctl stop` first.")
+    if not (REPO / "node_modules").is_dir():
+        run(["bun", "install", "--frozen-lockfile"], cwd=REPO)
+    TARGET.mkdir(parents=True, exist_ok=True)
+    run(["swiftc", "-O", str(HERE / "axdrive.swift"), "-o", str(DRIVER)])
+    run(["clang", "-dynamiclib", "-fobjc-arc", "-Wall", "-framework", "AppKit", "-framework",
+         "Carbon", str(HERE / "background.m"), "-o", str(BACKGROUND)])
+    fingerprint = source_hash()
+    run(
+        ["bun", "run", "tauri", "build", "--debug", "--no-bundle", "--ci",
+         "--config", json.dumps({"identifier": IDENTIFIER})],
+        cwd=REPO, env={**os.environ, "CARGO_TARGET_DIR": str(TARGET)},
+    )
+    BUILD_INFO.write_text(json.dumps({"source": fingerprint, "identifier": IDENTIFIER}))
+    print(f"built {BINARY}")
+
+
+# ---------------------------------------------------------------------------
+# launch
+# ---------------------------------------------------------------------------
+
+
+def write(path, text="", mode=None):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    if mode:
+        path.chmod(mode)
+
+
+def seed(fresh):
+    write(
+        PROJECTS / "atlas/.git/config",
+        '[remote "origin"]\n\turl = git@github.com:example/atlas.git\n',
+    )
+    write(PROJECTS / "ledger/Cargo.toml")
+    write(PROJECTS / "notes/package.json", "{}")
+    # two projects share a name, so search has to disambiguate them by parent folder.
+    write(PROJECTS / "work/app/package.json", "{}")
+    write(PROJECTS / "personal/app/package.json", "{}")
+    # the inner package is indexed only when nested projects are included.
+    write(PROJECTS / "mono/package.json", "{}")
+    write(PROJECTS / "mono/packages/ui/package.json", "{}")
+    write(PROJECTS / "not-a-project/readme.txt")
+    write(OUTSIDE / "scratch/readme.txt")
+    write(OUTSIDE / "second-root/beacon/Cargo.toml")
+
+    # stands in for VS Code through the product's own editor command setting.
+    write(SANDBOX / "bin/editor", f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{EDITOR_LOG}"\n', 0o755)
+    # Jump finds `open` through PATH for Finder and System Settings.
+    write(SANDBOX / "bin/open", f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{OPEN_LOG}"\n', 0o755)
+    HOME.mkdir(parents=True, exist_ok=True)
+    if fresh:
+        return
+    settings = {
+        "schemaVersion": 1,
+        "hotkey": HOTKEY,
+        "defaultEditor": "vscode",
+        "editors": {
+            "vscode": {"command": str(SANDBOX / "bin/editor")},
+            "cursor": {"command": str(SANDBOX / "bin/missing-editor")},
+        },
+        "searchLocations": [
+            {"kind": "mac", "path": str(PROJECTS), "distro": None, "maxDepth": 3}
+        ],
+        "explicitProjects": [
+            {"kind": "mac", "path": str(OUTSIDE / "scratch"), "distro": None}
+        ],
+    }
+    write(CONFIG / "settings.json", json.dumps(settings, indent=2))
+
+
+def wait_until(check, what, timeout=20):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if check():
+            return
+        time.sleep(0.1)
+    die(f"timed out waiting for {what}. see {APP_LOG}")
+
+
+def socket_owners():
+    # never connect to probe it: any connection opens the owner's launcher.
+    found = subprocess.run(["lsof", "-t", str(SOCKET)], capture_output=True, text=True)
+    return [int(pid) for pid in found.stdout.split()]
+
+
+def launch(args):
+    if running_pid():
+        die("already running. run `jumpctl stop` first, or keep driving this instance.")
+    info = read_json(BUILD_INFO)
+    if not BINARY.exists() or not info:
+        die("not built. run `jumpctl build`.")
+    if info["source"] != source_hash():
+        die("the build is older than the source. run `jumpctl build`.")
+    if socket_owners():
+        die(f"another process owns {SOCKET}. it was not started by this script, so stop it by hand.")
+    shutil.rmtree(SANDBOX, ignore_errors=True)
+    seed(args.fresh)
+
+    env = app_env()
+    if not args.foreground:
+        env.update(DYLD_INSERT_LIBRARIES=str(BACKGROUND), JUMP_INPUT_SOCKET=str(INPUT_SOCKET))
+    with APP_LOG.open("w") as log:
+        process = subprocess.Popen(
+            [str(BINARY)], cwd=SANDBOX, env=env,
+            stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True,
+        )
+    STATE.write_text(json.dumps({"pid": process.pid, "foreground": args.foreground}))
+    wait_until(lambda: process.poll() is not None or process.pid in socket_owners(),
+               "the single-instance socket")
+    if process.poll() is not None:
+        die(f"Jump exited with {process.returncode}. see {APP_LOG}")
+    if args.fresh:
+        ui(["wait", "--role", "text", "--name", "Search Locations"], quiet=True)
+        print(f"ready: first run, Settings is open, pid {process.pid}")
+        return
+
+    def indexed():
+        index = read_json(CONFIG / "projects-index.json")
+        return bool(index) and len(index["projects"]) == SEEDED_PROJECTS
+
+    wait_until(indexed, f"{SEEDED_PROJECTS} indexed projects")
+    print(f"ready: {SEEDED_PROJECTS} projects indexed, pid {process.pid}")
+
+
+def show(_args):
+    """Opens the launcher the way a second launch of the app does."""
+    require_pid()
+    run([str(BINARY)], env=app_env(), cwd=SANDBOX,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+    ui(["wait", "--role", "textfield", "--name", "Search projects"], quiet=True)
+    # the web view can answer before AppKit finishes activating the app.
+    time.sleep(0.4)
+    print("launcher is open")
+
+
+# ---------------------------------------------------------------------------
+# drive and inspect
+# ---------------------------------------------------------------------------
+
+
+def ui(arguments, quiet=False):
+    if arguments in ([], ["help"]):
+        return run([str(DRIVER)])
+    result = subprocess.run(
+        [str(DRIVER), str(require_pid()), *arguments], env={**os.environ, **input_env()},
+        stdout=subprocess.DEVNULL if quiet else None,
+    )
+    if result.returncode != 0:
+        sys.exit(result.returncode)
+
+
+def data(args):
+    paths = {
+        "settings": CONFIG / "settings.json",
+        "index": CONFIG / "projects-index.json",
+        "editor": EDITOR_LOG,
+        "open": OPEN_LOG,
+        "log": APP_LOG,
+    }
+    path = paths[args.what]
+    print(path.read_text().rstrip() if path.exists() else f"(absent: {path})")
+
+
+def doctor(_args):
+    failed = False
+
+    def check(ok, label, detail=""):
+        nonlocal failed
+        failed = failed or not ok
+        print(f"{'ok  ' if ok else 'FAIL'} {label}{': ' + str(detail) if detail else ''}")
+
+    info = read_json(BUILD_INFO)
+    check(bool(info) and BINARY.exists(), "built", BINARY)
+    check(bool(info) and info["source"] == source_hash(), "build matches the working tree")
+    pid = running_pid()
+    check(pid is not None, "process is our binary", f"pid {pid}")
+    check(pid is not None and socket_owners() == [pid], "socket is owned by our process", SOCKET)
+    # reads the open files instead of trusting the environment we meant to pass.
+    files = subprocess.run(
+        ["lsof", "-p", str(pid or 0), "-Fn"], capture_output=True, text=True
+    ).stdout
+    check(str(CONFIG / "logs") in files, "config folder is the sandbox", CONFIG)
+    settings = read_json(CONFIG / "settings.json")
+    if settings:
+        check(settings["hotkey"] != "Ctrl+Alt+Space", "hotkey avoids the installed Jump",
+              settings["hotkey"])
+
+    def ask(command):
+        return subprocess.run([str(DRIVER), str(pid or 0), command], capture_output=True, text=True,
+                              env={**os.environ, **input_env()})
+
+    probe = ask("windows")
+    check(probe.returncode == 0, "accessibility access", probe.stderr.strip())
+    if input_env():
+        state = ask("state")
+        check(state.stdout.startswith("inactive"), "background input, and Jump is not in front",
+              (state.stdout or state.stderr).strip())
+    else:
+        print("note foreground run. it shares the keyboard, pointer and screen")
+        idle = ask("idle").stdout.strip()
+        if idle.isdigit() and int(idle) < 30:
+            print(f"note someone used this Mac {idle}s ago. foreground runs need it idle")
+    sys.exit(1 if failed else 0)
+
+
+def evidence(args):
+    path = EVIDENCE / args.name
+    path.mkdir(parents=True, exist_ok=True)
+    print(path)
+
+
+def preview_pid():
+    state = read_json(PREVIEW)
+    if state and f"--port {PREVIEW_PORT}" in command_of(state["pid"]):
+        return state["pid"]
+    return None
+
+
+def preview(_args):
+    """Serves the UI with mock data, for the Windows layout that a Mac cannot run."""
+    url = f"http://localhost:{PREVIEW_PORT}"
+    if not preview_pid():
+        PREVIEW.parent.mkdir(parents=True, exist_ok=True)
+        with (TARGET / "preview.log").open("w") as log:
+            process = subprocess.Popen(
+                [str(REPO / "node_modules/.bin/vite"), "--port", str(PREVIEW_PORT), "--strictPort"],
+                cwd=REPO, stdout=log, stderr=log, stdin=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        PREVIEW.write_text(json.dumps({"pid": process.pid}))
+
+        def serving():
+            if process.poll() is not None:
+                die(f"vite exited with {process.returncode}. see {TARGET / 'preview.log'}")
+            try:
+                with urllib.request.urlopen(f"{url}/launcher.html", timeout=1) as response:
+                    return response.status == 200
+            except OSError:
+                return False
+
+        wait_until(serving, "the preview server")
+    print(f"{url}/launcher.html\n{url}/settings.html")
+
+
+def where(_args):
+    print(SANDBOX)
+
+
+def stop(_args):
+    pid = running_pid()
+    if pid:
+        os.kill(pid, signal.SIGTERM)
+        wait_until(lambda: running_pid() is None, "Jump to exit", 10)
+        print(f"stopped pid {pid}")
+    server = preview_pid()
+    if server:
+        os.killpg(server, signal.SIGTERM)
+        print(f"stopped preview pid {server}")
+    PREVIEW.unlink(missing_ok=True)
+    if not socket_owners():
+        SOCKET.unlink(missing_ok=True)
+    shutil.rmtree(SANDBOX, ignore_errors=True)
+    print(f"removed {SANDBOX}")
+    if EVIDENCE.exists():
+        print(f"kept evidence in {EVIDENCE}")
+
+
+def main():
+    if sys.platform != "darwin":
+        die("this harness drives the macOS build only")
+    # passed through untouched so axdrive owns its own options.
+    if len(sys.argv) > 1 and sys.argv[1] == "ui":
+        return ui(sys.argv[2:])
+    parser = argparse.ArgumentParser(prog="jumpctl", description=__doc__)
+    commands = parser.add_subparsers(required=True, metavar="command")
+
+    def add(name, handler, help_text):
+        sub = commands.add_parser(name, help=help_text)
+        sub.set_defaults(handler=handler)
+        return sub
+
+    add("build", build, "build the isolated debug binary and the UI driver")
+    sub = add("launch", launch, "seed a sandbox, start Jump and wait until it is usable")
+    sub.add_argument("--fresh", action="store_true", help="start with no settings, as a first run")
+    sub.add_argument("--foreground", action="store_true",
+                     help="use real focus, the real hotkey and the shared keyboard and pointer")
+    add("doctor", doctor, "check that the running instance is worth driving")
+    add("show", show, "open the launcher through a second launch")
+    add("ui", None, "drive the UI; run `jumpctl ui help` for commands")
+    sub = add("data", data, "print what Jump wrote or launched")
+    sub.add_argument("what", choices=["settings", "index", "editor", "open", "log"])
+    sub = add("evidence", evidence, "create and print a folder for proof artifacts")
+    sub.add_argument("name")
+    add("preview", preview, "serve the UI with mock data and print its URLs")
+    add("where", where, "print the sandbox folder")
+    add("stop", stop, "stop what this script started and remove its sandbox; evidence stays")
+    args = parser.parse_args()
+    args.handler(args)
+
+
+if __name__ == "__main__":
+    main()

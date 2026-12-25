@@ -8,7 +8,6 @@ name: PR / rust
 # machine (the macOS launch arms on windows, the WSL arms on macos).
 on:
   pull_request:
-    branches: [main]
     paths:
       - "src-tauri/**"
       - ".github/workflows/pr-rust.yml"
