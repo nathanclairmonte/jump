@@ -507,14 +507,12 @@ export function Launcher() {
 						</div>
 
 						{/* floats at the body's top-right once the list scrolls away from the top.
-						    tabIndex -1 + onMouseDown keep focus on the search input so keyboard nav
-						    still works after a click. the keycaps double as a reminder of the
-						    Ctrl+ArrowUp shortcut that does the same thing. */}
+						    the keycaps double as a reminder of the Ctrl+ArrowUp shortcut that does
+						    the same thing. */}
 						<button
 							type="button"
 							tabIndex={-1}
 							aria-label="Back to top"
-							onMouseDown={(e) => e.preventDefault()}
 							onClick={() => jumpToTop(false)}
 							className={cn(
 								"absolute top-2 right-3 z-10 flex items-center gap-1.5 rounded-full border border-hairline bg-panel py-1 pr-1.5 pl-2.5 text-[11px] text-ink-secondary shadow-panel backdrop-blur-xl transition-opacity duration-150",
