@@ -18,6 +18,7 @@ static NSMutableArray *gStatusItems;
 static BOOL gPointerPlaced;
 static NSPoint gPointer;               // the virtual pointer, in screen coordinates
 static __weak NSWindow *gHovered;      // the window that was told the pointer is inside it
+static __weak NSWindow *gPressed;      // the window that holds the button during a drag
 
 // ---------------------------------------------------------------------------
 // global hotkeys: recorded, never registered with the system
@@ -172,14 +173,17 @@ static NSString *sendKey(NSString *code, NSString *text, NSEventModifierFlags fl
   return @"ok";
 }
 
+// accessibility measures from the top of the primary display and AppKit from the bottom
+static NSPoint screenPoint(NSString *x, NSString *y) {
+  return NSMakePoint(x.doubleValue, NSMaxY(NSScreen.screens[0].frame) - y.doubleValue);
+}
+
 static NSString *pointAt(NSString *title, NSString *x, NSString *y, BOOL click) {
   NSWindow *window = windowTitled(title);
   if (!window) return @"error: that Jump window is not open";
-  // accessibility measures from the top of the primary display and AppKit from the bottom.
-  NSPoint target = NSMakePoint(x.doubleValue, NSMaxY(NSScreen.screens[0].frame) - y.doubleValue);
   NSView *view = webView(window.contentView);
   if (click) makeKey(window);
-  gPointer = target;
+  gPointer = screenPoint(x, y);
   gPointerPlaced = YES;
   if (gHovered != window) settlePointer(window);
   track(window, NSEventTypeMouseMoved);
@@ -190,6 +194,32 @@ static NSString *pointAt(NSString *title, NSString *x, NSString *y, BOOL click) 
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
     [view mouseUp:up];
   });
+  return @"ok";
+}
+
+// AppKit sends every drag step to the window that took the press, even after the pointer leaves it
+// or Escape closes it
+static NSString *dragStep(NSString *step, NSString *title, NSString *x, NSString *y) {
+  BOOL press = [step isEqual:@"press"];
+  if (press) {
+    NSString *moved = pointAt(title, x, y, NO);
+    if (![moved isEqual:@"ok"]) return moved;
+    gPressed = windowTitled(title);
+    makeKey(gPressed);
+  }
+  NSWindow *window = gPressed;
+  if (!window) return @"error: no drag is in progress";
+  gPointer = screenPoint(x, y);
+  NSView *view = webView(window.contentView);
+  if (press) {
+    [view mouseDown:mouseEvent(window, NSEventTypeLeftMouseDown)];
+  } else if ([step isEqual:@"drag"]) {
+    [view mouseDragged:mouseEvent(window, NSEventTypeLeftMouseDragged)];
+  } else {
+    gPressed = nil;
+    [view mouseUp:mouseEvent(window, NSEventTypeLeftMouseUp)];
+    settlePointer(window);
+  }
   return @"ok";
 }
 
@@ -220,6 +250,9 @@ static NSString *run(NSArray<NSString *> *words) {
   if ([command isEqual:@"tray"] && count == 2) return chooseStatusItem(words[1]);
   if ([command isEqual:@"hover"] && count == 4) return pointAt(words[1], words[2], words[3], NO);
   if ([command isEqual:@"click"] && count == 4) return pointAt(words[1], words[2], words[3], YES);
+  if ([@[ @"press", @"drag", @"release" ] containsObject:command] && count == 4) {
+    return dragStep(command, words[1], words[2], words[3]);
+  }
   if ([command isEqual:@"key"] && count == 4) {
     if (!gKey) return @"error: Jump has no open window, so it cannot take input. run `jumpctl show` first.";
     return sendKey(words[1], words[2], words[3].integerValue);

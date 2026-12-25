@@ -14,6 +14,10 @@ usage: axdrive <pid> <command> [options]
   press  <match>               perform the accessibility press action
   click  <match>               click the element with the pointer
   hover  <match>               move the pointer onto the element and leave it there
+  drag   <match> --to TEXT [--escape]
+                               press the element, move onto the element named with
+                               TEXT, and release.
+                               --escape presses Escape before the release
   set    <match> --value TEXT  replace a text field's value
   wait   <match> [--gone] [--timeout SECONDS]
   type   TEXT                  type characters into the focused Jump field
@@ -181,12 +185,15 @@ struct Options {
     var positional: [String] = []
     var named: [String: String] = [:]
     var gone = false
+    var escape = false
 
     init(_ raw: [String]) {
         var rest = raw[...]
         while let next = rest.popFirst() {
             if next == "--gone" {
                 gone = true
+            } else if next == "--escape" {
+                escape = true
             } else if next.hasPrefix("--") {
                 guard let value = rest.popFirst() else { fail("\(next) needs a value") }
                 named[String(next.dropFirst(2))] = value
@@ -194,7 +201,7 @@ struct Options {
                 positional.append(next)
             }
         }
-        let known: Set = ["role", "name", "contains", "row", "nth", "value", "timeout", "window"]
+        let known: Set = ["role", "name", "contains", "row", "nth", "value", "timeout", "window", "to"]
         for key in named.keys where !known.contains(key) { fail("unknown option --\(key)") }
     }
 }
@@ -309,6 +316,33 @@ func point(_ command: String, at node: Node) {
         _ = ask(["click", windowName(node.element), "\(node.frame.midX)", "\(node.frame.midY)"])
     }
     usleep(command == "click" ? 180_000 : 120_000)
+}
+
+func drag(_ node: Node, to target: Node, escape: Bool) {
+    let window = windowName(node.element)
+    let start = CGPoint(x: node.frame.midX, y: node.frame.midY)
+    let end = CGPoint(x: target.frame.midX, y: target.frame.midY)
+    func step(_ name: String, _ point: CGPoint) {
+        _ = ask([name, window, "\(point.x)", "\(point.y)"])
+        // WebKit merges moves that arrive together
+        usleep(30_000)
+    }
+    step("press", start)
+    // Jump ignores a drag shorter than 4 points, and a drop in the same place has no other movement
+    let pastThreshold: CGFloat = 6
+    step("drag", CGPoint(x: start.x + pastThreshold, y: start.y + pastThreshold))
+    for part in 1...8 {
+        let share = CGFloat(part) / 8
+        step("drag", CGPoint(x: start.x + (end.x - start.x) * share, y: start.y + (end.y - start.y) * share))
+    }
+    if escape { sendKey("Escape") }
+    step("release", end)
+}
+
+func sendKey(_ combo: String) {
+    let (code, flags) = parseCombo(combo)
+    _ = ask(["key", "\(code)", characters(code, flags), "\(modifiers(code, flags))"])
+    usleep(120_000)
 }
 
 // the characters AppKit puts in a key event, which WebKit reads alongside the key code.
@@ -504,6 +538,16 @@ case "hover":
     point("hover", at: node)
     print("hovering \(line(node).trimmingCharacters(in: .whitespaces))")
 
+case "drag":
+    guard inputSocket != nil else { fail("drag needs a background launch") }
+    guard let destination = options.named["to"] else { fail("drag needs --to") }
+    let node = requireMatch(app, options)
+    var place = Options(["--contains", destination])
+    place.named["window"] = options.named["window"]
+    let target = requireMatch(app, place)
+    drag(node, to: target, escape: options.escape)
+    print("dragged \(line(node).trimmingCharacters(in: .whitespaces)) to \(line(target).trimmingCharacters(in: .whitespaces))")
+
 case "state":
     print(inputSocket == nil ? "\(isFront(pid) ? "active" : "inactive")" : ask(["state"]))
 
@@ -552,13 +596,12 @@ case "type":
 case "key":
     guard let combo = options.positional.first else { fail("key needs a combo") }
     bringToFront(pid)
-    let (code, flags) = parseCombo(combo)
     if inputSocket != nil {
-        _ = ask(["key", "\(code)", characters(code, flags), "\(modifiers(code, flags))"])
-        usleep(120_000)
+        sendKey(combo)
         print("sent \(combo)")
         break
     }
+    let (code, flags) = parseCombo(combo)
     requireStillFront(pid)
     keyEvents(code, flags).forEach { $0.postToPid(pid) }
     usleep(120_000)
