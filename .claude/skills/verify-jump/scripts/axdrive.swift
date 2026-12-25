@@ -299,7 +299,15 @@ func windowName(_ element: AXUIElement) -> String {
 }
 
 func point(_ command: String, at node: Node) {
-    _ = ask([command, windowName(node.element), "\(node.frame.midX)", "\(node.frame.midY)"])
+    // WebKit merges moves that arrive together, so without the pauses the page would see an arrival
+    // but no movement
+    for offset in [2.0, 1.0, 0.0] {
+        _ = ask(["hover", windowName(node.element), "\(node.frame.midX - offset)", "\(node.frame.midY)"])
+        usleep(30_000)
+    }
+    if command == "click" {
+        _ = ask(["click", windowName(node.element), "\(node.frame.midX)", "\(node.frame.midY)"])
+    }
     usleep(command == "click" ? 180_000 : 120_000)
 }
 

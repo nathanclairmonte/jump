@@ -182,11 +182,7 @@ static NSString *pointAt(NSString *title, NSString *x, NSString *y, BOOL click) 
   gPointer = target;
   gPointerPlaced = YES;
   if (gHovered != window) settlePointer(window);
-  // a hand never jumps straight to a point, and Jump ignores the first move it sees.
-  for (int offset = 2; offset >= 0; offset--) {
-    gPointer = NSMakePoint(target.x - offset, target.y);
-    track(window, NSEventTypeMouseMoved);
-  }
+  track(window, NSEventTypeMouseMoved);
   if (!click) return @"ok";
   // sent to the view, because AppKit spends the first click on a background window raising it.
   [view mouseDown:mouseEvent(window, NSEventTypeLeftMouseDown)];
