@@ -966,6 +966,36 @@ mod tests {
     }
 
     #[test]
+    fn removal_keeps_explicit_projects() {
+        let explicit_and_scanned = Project {
+            explicit: true,
+            ..proj("p2", &["loc1"], false)
+        };
+        let projects = vec![
+            explicit_proj("p1", &[], false),
+            explicit_and_scanned,
+            proj("p3", &["loc1"], false),
+        ];
+        let out = remove_location_from_index(projects, "loc1");
+        let ids: Vec<&str> = out.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["p1", "p2"]);
+        assert!(out.iter().all(|p| p.explicit && p.source_location_ids.is_empty()));
+    }
+
+    #[test]
+    fn rescan_does_not_resurrect_a_removed_explicit_project() {
+        // the seed is gone from settings, but the previous index still flags p1 explicit.
+        let previous = vec![explicit_proj("p1", &[], false)];
+        let known: BTreeSet<String> = ["loc1".to_string()].into_iter().collect();
+        let ctx = ReconcileCtx {
+            ok_location_ids: known.clone(),
+            referenced_ids: BTreeSet::new(),
+        };
+        let out = reconcile(vec![], &retain_known_locations(previous, &known), &ctx);
+        assert!(out.is_empty());
+    }
+
+    #[test]
     fn retain_known_drops_unconfigured_locations() {
         // loc2 was edited away (no longer a configured location); p2 keeps loc1, p3 had
         // only loc2 and is dropped.
