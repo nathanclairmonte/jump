@@ -102,6 +102,31 @@ it("a submenu opened by mouse takes the keyboard", async () => {
 	expect(byText("Set Color…")).toBeTruthy();
 });
 
+it.each([
+	"pointerup",
+	"pointercancel",
+])("a pinned card drag that ends with %s keeps the text caret", async (end) => {
+	// jsdom has no layout, so every drop lands on the first card
+	const card = byText("studio-web").closest('[role="button"]');
+	if (!card) throw new Error("studio-web has no card");
+	const point = (type: string, x: number) =>
+		act(async () => {
+			const init = { bubbles: true, cancelable: true, clientX: x };
+			// jsdom has no PointerEvent
+			const event = new MouseEvent(type, init);
+			card.dispatchEvent(Object.assign(event, { isPrimary: true }));
+		});
+	await point("pointerdown", 0);
+	await point("pointermove", 10);
+	expect(card.getAttribute("aria-pressed")).toBe("true");
+	await point(end, 10);
+
+	expect(card.getAttribute("aria-pressed")).not.toBe("true");
+	const input = document.querySelector('[aria-label="Search projects"]');
+	expect(document.activeElement).toBe(input);
+	expect(document.getSelection()?.anchorNode).toBe(input);
+});
+
 describe("cursor selection", () => {
 	// delivers what a browser does for a cursor at a screen position: boundary events when the
 	// element under it changes, then a move, whether or not the cursor itself went anywhere

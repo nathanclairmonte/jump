@@ -33,6 +33,14 @@ interface PinnedSectionProps {
 	cols: number;
 }
 
+// dnd-kit clears the document selection when a drag starts, so that it cannot select text. the
+// search input keeps focus during a drag, so clearing would delete its caret, and focusing the
+// input again does not restore it. useLauncherWindow already stops a press from selecting text.
+// @ts-expect-error dnd-kit marks removeTextSelection private and has no option to turn it off
+class CaretSafePointerSensor extends PointerSensor {
+	removeTextSelection() {}
+}
+
 /**
  * The draggable Pinned grid. The whole card is the drag source (no grip); a 4px activation
  * distance keeps a plain click from being read as a drag. Reordering is mouse-only by design,
@@ -51,7 +59,9 @@ export function PinnedSection({
 	cols,
 }: PinnedSectionProps) {
 	const sensors = useSensors(
-		useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+		useSensor(CaretSafePointerSensor, {
+			activationConstraint: { distance: 4 },
+		}),
 	);
 
 	const onDragEnd = (event: DragEndEvent) => {

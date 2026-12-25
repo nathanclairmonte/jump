@@ -66,6 +66,7 @@ jumpctl ui key Tab                             # Return, Escape, Tab, Down, Meta
 jumpctl ui press --role button --name "Open actions" --row ledger
 jumpctl ui wait --role text --name "1 result"  # waits up to 4 seconds
 jumpctl ui hover --role text --name atlas      # move the pointer there and leave it
+jumpctl ui drag --contains atlas --to mono     # drag one pinned card onto another
 jumpctl ui hotkey Ctrl+Alt+Shift+F12           # press the global shortcut
 jumpctl ui tray Settings                       # choose a menu bar item
 jumpctl ui help                                # every command and match option
