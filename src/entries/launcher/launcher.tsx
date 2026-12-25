@@ -2,6 +2,7 @@ import { ChevronUp, Search } from "lucide-react";
 import {
 	type KeyboardEvent,
 	type MouseEvent,
+	type PointerEvent,
 	useCallback,
 	useEffect,
 	useLayoutEffect,
@@ -109,33 +110,29 @@ export function Launcher() {
 	const scrollRef = useRef<HTMLDivElement>(null);
 	const [backToTopVisible, setBackToTopVisible] = useState(false);
 
-	// keyboard and mouse both move the selection, so this marks which input is in charge.
-	// while keyboard-driven, selection changes auto-scroll into view and hover is ignored (so
-	// the list scrolling under a still cursor can't hijack the selection); a genuine pointer
-	// move hands control back to the mouse.
+	// true while the arrow keys own the selection, which is when the list scrolls to follow it
 	const keyboardNavRef = useRef(false);
+
+	// a list or window that shifts under a still cursor fires the same pointer events as a hand
+	// does. only the screen position tells them apart: a resize or reposition changes the
+	// window-relative one. null means the last position is unknown, so the next event sets it
+	// and does not count as movement.
 	const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
+	const pointerMovedRef = useRef(false);
 
-	useEffect(() => {
-		const onPointerMove = (event: PointerEvent) => {
-			// a programmatic scroll under a still cursor fires a synthetic move at the same
-			// coords; only a move to *different* coords than a known previous point counts as real
-			// and hands control back to hover. the first move of a session (last === null) has
-			// nothing to compare against, so it seeds the position without releasing keyboard nav,
-			// keeping the synthetic move right after an open-and-arrow from hijacking the selection.
-			const last = lastPointerRef.current;
-			const moved =
-				!!last && (last.x !== event.clientX || last.y !== event.clientY);
-			lastPointerRef.current = { x: event.clientX, y: event.clientY };
-			if (moved) keyboardNavRef.current = false;
-		};
-		window.addEventListener("pointermove", onPointerMove);
-		return () => window.removeEventListener("pointermove", onPointerMove);
-	}, []);
+	const trackPointer = ({ screenX: x, screenY: y }: PointerEvent) => {
+		const last = lastPointerRef.current;
+		pointerMovedRef.current = !!last && (last.x !== x || last.y !== y);
+		lastPointerRef.current = { x, y };
+	};
+	// outside the window the cursor can come to rest somewhere else without any event
+	const forgetPointer = () => {
+		lastPointerRef.current = null;
+	};
 
-	// every reveal is a fresh start (rust re-focuses, the store resets selection): clear the
-	// keyboard-nav latch and stale pointer position so a cursor already resting over a row can
-	// hover-select right away, instead of staying inert until the mouse is jogged.
+	// every reveal is a fresh start (rust re-focuses, the store resets selection). forgetting the
+	// pointer keeps a cursor that rests where the launcher opens from selecting anything until it
+	// moves.
 	useEffect(() => {
 		const off = api.onEvent(api.EVENT_LAUNCHER_SHOWN, () => {
 			keyboardNavRef.current = false;
@@ -157,15 +154,16 @@ export function Launcher() {
 		el?.scrollIntoView({ block: "nearest" });
 	}, [effectiveIndex, searching]);
 
-	// hover selection, gated so it's inert while keyboard nav owns the selection. the row
-	// components fire these on mouseenter; suppressing them keeps a row sliding under a still
-	// cursor (as the list scrolls) from stealing the keyboard's place.
+	// the row components fire these on pointermove rather than mouseenter, so a cursor already
+	// inside a row selects it on its first real move
 	const hoverSelectEmpty = (index: number, column?: number) => {
-		if (keyboardNavRef.current) return;
+		if (!pointerMovedRef.current) return;
+		keyboardNavRef.current = false;
 		selectEmpty(index, column);
 	};
 	const hoverSelectResult = (index: number) => {
-		if (keyboardNavRef.current) return;
+		if (!pointerMovedRef.current) return;
+		keyboardNavRef.current = false;
 		setSelectedIndex(index);
 	};
 
@@ -216,11 +214,8 @@ export function Launcher() {
 
 	// shared by the button and Cmd/Ctrl+ArrowUp: jump straight to the top. scrolls imperatively
 	// so it works even when selection never moved (e.g. after a mouse-wheel scroll), and resets
-	// selection so the next ArrowDown doesn't immediately yank the view back down. the keyboard
-	// shortcut keeps the keyboard-nav latch set; a button click stays mouse-driven so hover keeps
-	// working afterward without needing a pointer jog.
-	const jumpToTop = (viaKeyboard: boolean) => {
-		keyboardNavRef.current = viaKeyboard;
+	// selection so the next ArrowDown doesn't immediately yank the view back down.
+	const jumpToTop = () => {
 		scrollRef.current?.scrollTo({ top: 0 });
 		selectEmpty(0, 0);
 	};
@@ -312,7 +307,7 @@ export function Launcher() {
 				// Ctrl+ArrowUp jumps to the top of the list, mirroring the back-to-top button
 				// whether or not it's currently visible.
 				if (event.metaKey || event.ctrlKey) {
-					jumpToTop(true);
+					jumpToTop();
 				} else if (searching) {
 					moveSelection(-1, count);
 				} else {
@@ -445,6 +440,8 @@ export function Launcher() {
 		// biome-ignore lint/a11y/noStaticElementInteractions: backdrop is a dismiss target, not a control; Esc handles keyboard dismiss
 		<div
 			onMouseDown={dismissOnBackdrop}
+			onPointerMoveCapture={trackPointer}
+			onPointerLeave={forgetPointer}
 			className="flex h-screen w-screen items-start justify-center pt-2"
 		>
 			{/* frame: wraps the panel and the action menu and is what the window sizes to. it
@@ -513,7 +510,7 @@ export function Launcher() {
 							type="button"
 							tabIndex={-1}
 							aria-label="Back to top"
-							onClick={() => jumpToTop(false)}
+							onClick={jumpToTop}
 							className={cn(
 								"absolute top-2 right-3 z-10 flex items-center gap-1.5 rounded-full border border-hairline bg-panel py-1 pr-1.5 pl-2.5 text-[11px] text-ink-secondary shadow-panel backdrop-blur-xl transition-opacity duration-150",
 								backToTopVisible

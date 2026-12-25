@@ -64,7 +64,7 @@ export const PinnedCard = forwardRef<HTMLDivElement, PinnedCardProps>(
 				// marks the selected card: the action menu anchors to it and keyboard nav
 				// scrolls it into view, both by querying this marker.
 				data-action-anchor={selected ? "" : undefined}
-				onMouseEnter={onSelect}
+				onPointerMove={onSelect}
 				onClick={onLaunch}
 				className={cn(
 					"flex min-w-0 cursor-grab items-center gap-[9px] overflow-hidden rounded-row border px-[11px] py-[9px] transition-colors duration-[120ms] active:cursor-grabbing",

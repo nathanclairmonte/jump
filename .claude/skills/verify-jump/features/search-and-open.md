@@ -6,7 +6,7 @@ A user types part of a project's name or path, presses Enter, and the project op
 
 - `search-match` ranks projects by name and path.
 - `search-same-name` shows the parent folder when two projects share a name.
-- `search-pointer` selects the row the pointer moves onto.
+- `search-pointer` selects the row under the pointer, but only once the pointer moves.
 - `search-empty` offers a rescan or adding a project when nothing matches.
 - `open-enter` and `open-click` launch the default editor and hide the launcher.
 - `open-recent` lists a project under Recent only after a successful launch.
@@ -30,10 +30,10 @@ Preconditions: baseline.
 - **Failure.** Open `notes` in Cursor. Run `jumpctl show`, `jumpctl ui type notes`, `jumpctl ui wait --role text --name "1 result"`, `jumpctl ui key Tab`, `jumpctl ui press --role text --name "Open With…"`, `jumpctl ui press --role text --name Cursor`, then `jumpctl ui wait --role text --name "Could not open in Cursor"`. `jumpctl data settings` has no recent entry for `notes`.
 - **Fallback.** Use the offered editor. Run `jumpctl ui press --role button --name "Open with VS Code"`, then `jumpctl data editor`. The last line is `$X/projects/notes`, and `defaultEditor` in `jumpctl data settings` is still `vscode`.
 - **Pointer.** Move onto a lower row and press Enter. Run `jumpctl show`, `jumpctl ui type a`, `jumpctl ui wait --role text --name "7 results"`, `jumpctl ui hover --role text --name mono`, `jumpctl ui key Return`, then `jumpctl data editor`. The last line is `$X/projects/mono`.
-- **Resting pointer.** Search again without moving the pointer. Run `jumpctl show`, `jumpctl ui type a`, `jumpctl ui wait --role text --name "7 results"`, `jumpctl ui key Return`, then `jumpctl data editor`. The last line should be the first result, `$X/projects/personal/app`.
+- **Resting pointer.** Search again without moving the pointer. Run `jumpctl show`, `jumpctl ui type a`, `jumpctl ui wait --role text --name "7 results"`, `jumpctl ui key Return`, then `jumpctl data editor`. The last line is the first result, `$X/projects/personal/app`.
+- **Moving within a row.** The pointer still rests on `mono`. Move it inside that row. Run `jumpctl show`, `jumpctl ui type a`, `jumpctl ui wait --role text --name "7 results"`, `jumpctl ui hover --role text --name mono`, `jumpctl ui key Return`, then `jumpctl data editor`. The last line is `$X/projects/mono`.
 
 ## Gotchas
 
-- **Known failure, 2026-12-24, version 0.1.5.** `Resting pointer` fails. A pointer that has not moved still selects the row beneath it, so Enter opens that project instead of the first result. Keep reporting it until the product changes.
 - `data editor` proves the exact command and argument. It does not prove that the real VS Code opens the folder, because the bundled app path uses a different launch command. To prove that, clear the VS Code command in Settings first, and expect a real editor window on the user's screen.
 - The launch is asynchronous. If `data editor` is behind, check that the launcher has closed before you read it again.
