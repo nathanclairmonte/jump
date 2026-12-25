@@ -28,11 +28,10 @@ Preconditions: baseline.
 - **Finder.** Run `jumpctl show`, `jumpctl ui key Tab`, `jumpctl ui key F`, then `jumpctl data open`. The last line is `$X/projects/atlas`.
 - **Remove from Recents.** Open `ledger`, then remove it. Run `jumpctl show`, `jumpctl ui type ledger`, `jumpctl ui wait --role text --name "1 result"`, `jumpctl ui key Return`, `jumpctl show`, `jumpctl ui wait --role text --name RECENT`, `jumpctl ui key Down`, `jumpctl ui key Tab`, `jumpctl ui key R`, `jumpctl ui wait --role text --name "REMOVE FROM RECENTS?"`, `jumpctl ui press --role text --name Remove`, then `jumpctl ui wait --role text --name RECENT --gone`.
 - **Exclude.** Run `jumpctl show`, `jumpctl ui type notes`, `jumpctl ui wait --role text --name "1 result"`, `jumpctl ui key Tab`, `jumpctl ui press --role text --name "Exclude from Search"`, then `jumpctl ui wait --role text --name "0 results"`.
-- **Open by mouse, then use a letter.** Run `jumpctl show`, `jumpctl ui type mono`, `jumpctl ui wait --role text --name "1 result"`, `jumpctl ui click --role button --name "Open actions" --row mono`, `jumpctl ui wait --role text --name "Copy path"`, `jumpctl ui key P`, then `jumpctl data settings`. `pinnedOrder` should have a second id.
+- **Open by mouse, then use a letter.** Run `jumpctl show`, `jumpctl ui type mono`, `jumpctl ui wait --role text --name "1 result"`, `jumpctl ui click --role button --name "Open actions" --row mono`, `jumpctl ui wait --role text --name "Copy path"`, `jumpctl ui key P`, then `jumpctl data settings`. `pinnedOrder` has a second id.
 
 ## Gotchas
 
-- **Known failure, 2026-12-24, version 0.1.5.** The last journey fails. Clicking `⋯` moves focus from the search field to the button, so letters, arrows and Enter do nothing until the menu closes. Keep reporting it until the product changes.
 - A pinned card is one accessible button, such as `atlas Open actions Unpin`. Its inner buttons cannot be matched. Reach its menu with arrow keys and Tab.
 - `Copy path` replaces the user's clipboard. Run it only when it is the behaviour under test, and tell the user.
 - `Open in GitHub` opens the user's real browser, because it does not go through the stub. Prove the item is present and check `githubUrl` in `jumpctl data index` instead.
