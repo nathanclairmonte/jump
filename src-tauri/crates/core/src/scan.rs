@@ -559,17 +559,13 @@ pub fn reconcile(mut fresh: Vec<Project>, previous: &[Project], ctx: &ReconcileC
 }
 
 /// Removes a location from the index without a rescan: drop its id from each project's
-/// source set, and drop a project entirely once its set empties. Never touches disk.
+/// source set, and drop a project once its set empties unless it is explicit. Never touches disk.
 pub fn remove_location_from_index(projects: Vec<Project>, location_id: &str) -> Vec<Project> {
     projects
         .into_iter()
         .filter_map(|mut p| {
             p.source_location_ids.retain(|id| id != location_id);
-            if p.source_location_ids.is_empty() {
-                None
-            } else {
-                Some(p)
-            }
+            (p.explicit || !p.source_location_ids.is_empty()).then_some(p)
         })
         .collect()
 }
@@ -984,7 +980,6 @@ mod tests {
 
     #[test]
     fn rescan_does_not_resurrect_a_removed_explicit_project() {
-        // the seed is gone from settings, but the previous index still flags p1 explicit.
         let previous = vec![explicit_proj("p1", &[], false)];
         let known: BTreeSet<String> = ["loc1".to_string()].into_iter().collect();
         let ctx = ReconcileCtx {
