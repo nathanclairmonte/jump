@@ -6,7 +6,13 @@ dist-ssr
 .env
 .env.*
 !.env.example
-.claude/
+# only the verification skill is shared. a global ignore may hide the whole folder, so
+# re-include it before narrowing.
+!.claude/
+.claude/*
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/verify-jump/
 
 # tauri rust build artifacts (also covered by src-tauri/.gitignore)
 src-tauri/target/
