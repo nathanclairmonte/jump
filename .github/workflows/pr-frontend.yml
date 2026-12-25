@@ -6,7 +6,6 @@ name: PR / frontend
 # for speed; the rust target is checked separately in pr-rust.yml.
 on:
   pull_request:
-    branches: [main]
 
 jobs:
   build:
