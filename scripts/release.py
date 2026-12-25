@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -16,6 +17,11 @@ import urllib.request
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
+INSTALL_NOTES = """## Install
+
+On macOS, download the DMG, open it, and drag Jump to Applications. The Apple Silicon build is signed and notarized, and it requires macOS 13 or later.
+
+On Windows, run the x64 installer. The installer is unsigned, so Windows may show a SmartScreen warning."""
 
 
 class ReleaseError(Exception):
@@ -41,6 +47,22 @@ class Candidate:
         if platform == "windows":
             return cls(version, sha, "x86_64", f"Jump_{version}_x64-setup.exe")
         raise ReleaseError("Unsupported release platform")
+
+
+def release_notes(root, version):
+    path = root / "release-notes" / f"{version}.md"
+    notes = path.read_text(encoding="utf-8").strip() if path.is_file() else ""
+    if not notes:
+        raise ReleaseError(f"Write the release notes in release-notes/{version}.md")
+    return notes
+
+
+def changes_version(root, version, before):
+    """Reports whether `version` differs from package.json at the `before` commit."""
+    result = subprocess.run(["git", "-C", str(root), "show", f"{before}:package.json"], capture_output=True, text=True)
+    if result.returncode != 0:
+        raise ReleaseError("Could not read package.json from the earlier commit")
+    return json.loads(result.stdout)["version"] != version
 
 
 def accepted_receipt(raw):
@@ -183,13 +205,21 @@ class GitHub:
             if obj["type"] != "commit" or obj["sha"] != candidate.source_sha:
                 raise ReleaseError("Release tag does not target the exact source SHA")
 
+    def describe(self, candidate, notes):
+        latest = self.request("releases/latest", missing_ok=True)
+        changes = f"compare/{latest['tag_name']}...v{candidate.version}" if latest else f"commits/v{candidate.version}"
+        link = f"**Full Changelog**: https://github.com/{self.repository}/{changes}"
+        return f"{notes}\n\n{INSTALL_NOTES}\n\n{link}\n"
+
     def stage(self, root, sha, directory):
         installers = validate_artifacts(root, sha, directory)
         candidate = Candidate.for_platform(root, sha, "macos")
+        notes = release_notes(root, candidate.version)
         release = self.find_draft(candidate)
         if release is None:
             release = self.request("releases", "POST", {"tag_name": f"v{candidate.version}",
-                                   "target_commitish": sha, "name": f"v{candidate.version}", "draft": True})
+                                   "target_commitish": sha, "name": f"v{candidate.version}", "body": self.describe(candidate, notes),
+                                   "draft": True})
             self.check_draft(candidate, release)
         checked = self.request(f"releases/{release['id']}")
         self.check_draft(candidate, checked)
@@ -206,11 +236,17 @@ class GitHub:
         print(f"Staged draft v{candidate.version}. Publishing requires a separate manual action.")
 
 
+def set_output(name, value):
+    with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+        output.write(f"{name}={value}\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, epilog="preflight and guard check published releases and existing tags only; stage requires contents:write to inspect drafts")
-    parser.add_argument("command", choices=("preflight", "guard", "record-windows", "verify-artifacts", "stage"))
+    parser.add_argument("command", choices=("check-notes", "preflight", "guard", "record-windows", "verify-artifacts", "stage"))
     parser.add_argument("--sha", required=True)
     parser.add_argument("--confirm-version")
+    parser.add_argument("--before", help="commit to compare the package version with")
     parser.add_argument("--artifacts", type=Path, default=Path("release-artifacts"))
     args = parser.parse_args()
     candidate = Candidate.for_platform(ROOT, args.sha, "macos")
@@ -228,16 +264,29 @@ def main():
         shutil.copy2(source / candidate.installer, args.artifacts / candidate.installer)
         record_candidate(candidate, args.artifacts)
         return
+    if args.command == "check-notes":
+        if changes_version(ROOT, candidate.version, args.before):
+            release_notes(ROOT, candidate.version)
+            print(f"Found release notes for v{candidate.version}")
+        return
     if args.command == "preflight":
-        if os.environ.get("GITHUB_REF") != "refs/heads/main" or os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch":
-            raise ReleaseError("Release requires manual dispatch on main")
-        if args.confirm_version != candidate.version:
+        event = os.environ.get("GITHUB_EVENT_NAME")
+        if os.environ.get("GITHUB_REF") != "refs/heads/main" or event not in ("push", "workflow_dispatch"):
+            raise ReleaseError("Release requires a push to main or a manual dispatch on main")
+        if event == "push" and not changes_version(ROOT, candidate.version, args.before):
+            set_output("build", "false")
+            print(f"The version is still {candidate.version}, so there is nothing to release")
+            return
+        if event == "workflow_dispatch" and args.confirm_version != candidate.version:
             raise ReleaseError("Version confirmation must equal package.json")
+        release_notes(ROOT, candidate.version)
     github = GitHub(os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("GH_TOKEN", ""))
     if args.command == "stage":
         github.stage(ROOT, args.sha, args.artifacts)
     else:
         github.guard(candidate)
+        if args.command == "preflight":
+            set_output("build", "true")
         print(f"Release candidate v{candidate.version} at {candidate.source_sha} passed published-release and tag checks. Drafts require the write-token staging check.")
 
 

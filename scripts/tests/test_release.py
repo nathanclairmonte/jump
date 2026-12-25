@@ -53,7 +53,9 @@ class GitHubServer:
                 count = int(query.get("per_page", [30])[0])
                 start = (int(query.get("page", [1])[0]) - 1) * count
                 return Response(self.releases[start:start + count])
-            if path.startswith("releases/tags/"):
+            if path == "releases/latest":
+                value = next((item for item in self.releases if item["draft"] is False), None)
+            elif path.startswith("releases/tags/"):
                 value = next((item for item in self.releases if item["tag_name"] == path.removeprefix("releases/tags/")
                               and item["draft"] is False), None)
             elif path.startswith("releases/"):
@@ -87,6 +89,9 @@ class ReleaseTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         (self.root / "package.json").write_text('{"version":"0.1.4"}')
+        self.notes = self.root / "release-notes/0.1.4.md"
+        self.notes.parent.mkdir()
+        self.notes.write_text("## Fixes\n\n- Something works again.\n")
         self.candidate = release.Candidate.for_platform(self.root, SHA, "macos")
         self.github = release.GitHub("owner/jump", "private-token")
 
@@ -214,13 +219,32 @@ class ReleaseTests(unittest.TestCase):
         with patch("urllib.request.urlopen", side_effect=server):
             self.github.stage(self.root, SHA, directory)
         self.assertEqual([method for method, _, _ in server.writes], ["POST", "POST", "POST"])
-        self.assertEqual(json.loads(server.writes[0][2]), {
-            "tag_name": "v0.1.4", "target_commitish": SHA, "name": "v0.1.4", "draft": True})
+        created = json.loads(server.writes[0][2])
+        body = created.pop("body")
+        self.assertEqual(created, {"tag_name": "v0.1.4", "target_commitish": SHA, "name": "v0.1.4", "draft": True})
+        self.assertTrue(body.startswith("## Fixes\n\n- Something works again.\n\n## Install\n"))
+        self.assertTrue(body.endswith("https://github.com/owner/jump/commits/v0.1.4\n"))
         self.assertEqual({asset["name"] for asset in server.draft["assets"]},
                          {"Jump_0.1.4_aarch64.dmg", "Jump_0.1.4_x64-setup.exe"})
         self.assertTrue(server.draft["draft"])
         self.assertIn("releases/42", server.reads)
         self.assertFalse(any(path.startswith("releases/tags/") for path in server.reads))
+
+    def test_release_notes_link_to_the_changes_since_the_latest_release(self):
+        server = GitHubServer(releases=[self.draft(id=7, tag_name="v0.1.3", draft=False)])
+        with patch("urllib.request.urlopen", side_effect=server):
+            body = self.github.describe(self.candidate, "notes")
+        self.assertTrue(body.endswith("https://github.com/owner/jump/compare/v0.1.3...v0.1.4\n"))
+
+    def test_missing_or_blank_notes_prevent_any_release_write(self):
+        directory = self.artifacts()
+        for prepare in (lambda: self.notes.write_text(" \n"), self.notes.unlink):
+            prepare()
+            server = GitHubServer()
+            with patch("urllib.request.urlopen", side_effect=server), \
+                 self.assertRaisesRegex(release.ReleaseError, "release-notes/0.1.4.md"):
+                self.github.stage(self.root, SHA, directory)
+            self.assertEqual(server.writes, [])
 
     def test_stage_existing_empty_draft_never_replaces_or_publishes(self):
         directory = self.artifacts()
@@ -278,9 +302,56 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(server.writes, [])
                 shutil.rmtree(directory)
 
-    def test_preflight_requires_dispatch_main_and_exact_version(self):
+    def commit(self, version):
+        """Commits package.json at `version`, then restores the candidate, and returns the commit."""
+        def git(*arguments):
+            return subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.com",
+                                   *arguments], check=True, capture_output=True, text=True).stdout.strip()
+        git("init", "-q")
+        (self.root / "package.json").write_text(json.dumps({"version": version}))
+        git("add", "package.json")
+        git("-c", "commit.gpgsign=false", "commit", "-qm", "before")
+        (self.root / "package.json").write_text('{"version":"0.1.4"}')
+        return git("rev-parse", "HEAD")
+
+    def run_command(self, command, before, server, ref="refs/heads/main"):
+        output = self.root / "output"
+        output.write_text("")
+        env = {**os.environ, "GITHUB_REF": ref, "GITHUB_EVENT_NAME": "push", "GITHUB_OUTPUT": str(output),
+               "GITHUB_REPOSITORY": "owner/jump", "GH_TOKEN": "private-token"}
+        with patch.object(release, "ROOT", self.root), patch.dict(os.environ, env, clear=True), \
+             patch.object(sys, "argv", ["release.py", command, "--sha", SHA, "--confirm-version", "", "--before", before]), \
+             patch("urllib.request.urlopen", side_effect=server), patch("sys.stdout", io.StringIO()):
+            release.main()
+        return output.read_text()
+
+    def test_push_builds_only_when_the_version_changed(self):
+        self.assertEqual(self.run_command("preflight", self.commit("0.1.3"), GitHubServer()), "build=true\n")
+        server = GitHubServer()
+        self.assertEqual(self.run_command("preflight", self.commit("0.1.4"), server), "build=false\n")
+        self.assertEqual(server.reads, [])
+
+    def test_push_stops_before_building_without_notes_or_with_a_published_version(self):
+        before = self.commit("0.1.3")
+        with self.assertRaises(release.ReleaseError):
+            self.run_command("preflight", before, GitHubServer(self.draft(draft=False)))
+        with self.assertRaises(release.ReleaseError):
+            self.run_command("preflight", OTHER_SHA, GitHubServer())
+        self.notes.unlink()
+        with self.assertRaisesRegex(release.ReleaseError, "release-notes/0.1.4.md"):
+            self.run_command("preflight", before, GitHubServer())
+
+    def test_pull_requests_need_notes_only_with_a_version_bump(self):
+        self.run_command("check-notes", self.commit("0.1.3"), GitHubServer())
+        self.notes.unlink()
+        self.run_command("check-notes", self.commit("0.1.4"), GitHubServer())
+        with self.assertRaisesRegex(release.ReleaseError, "release-notes/0.1.4.md"):
+            self.run_command("check-notes", self.commit("0.1.3"), GitHubServer())
+
+    def test_preflight_requires_main_and_an_exact_version_when_dispatched(self):
         for ref, event, version in (("refs/heads/feature", "workflow_dispatch", "0.1.4"),
-                                    ("refs/heads/main", "push", "0.1.4"),
+                                    ("refs/heads/feature", "push", "0.1.4"),
+                                    ("refs/heads/main", "pull_request", "0.1.4"),
                                     ("refs/heads/main", "workflow_dispatch", "0.1.3")):
             with patch.object(release, "ROOT", self.root), patch.dict(os.environ, {"GITHUB_REF": ref, "GITHUB_EVENT_NAME": event}), \
                  patch.object(sys, "argv", ["release.py", "preflight", "--sha", SHA, "--confirm-version", version]), \
@@ -290,7 +361,8 @@ class ReleaseTests(unittest.TestCase):
 
     def test_preflight_and_default_guard_do_not_claim_to_check_drafts(self):
         env = {"GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch",
-               "GITHUB_REPOSITORY": "owner/jump", "GH_TOKEN": "private-token"}
+               "GITHUB_REPOSITORY": "owner/jump", "GH_TOKEN": "private-token",
+               "GITHUB_OUTPUT": str(self.root / "output")}
         for command in ("preflight", "guard"):
             server = GitHubServer(self.draft(assets=[{"name": "existing"}]))
             output = io.StringIO()

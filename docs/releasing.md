@@ -1,6 +1,13 @@
 # Verify and stage a release
 
-The release workflow runs only by manual dispatch on `main`. Enter the exact `package.json` version in `confirm_version`. Leave `stage_draft` disabled to build and verify without creating a GitHub release.
+1. On a branch, run `task bump` and write `release-notes/<version>.md`. Describe only what a user would notice. Installation steps and the changelog link are added for you.
+2. Open a pull request with both changes. Its checks fail if the notes are missing.
+3. Merge it. The release workflow builds and verifies both installers, then stages a draft that contains them and the notes.
+4. Install and try the draft's installers, then publish the draft on GitHub. Nothing publishes automatically.
+
+A push to `main` that does not change the version builds nothing. To retry a failed run, use **Re-run failed jobs**.
+
+You can also dispatch the workflow by hand on `main`. Enter the exact `package.json` version in `confirm_version`. Leave `stage_draft` disabled to build and verify without creating a GitHub release.
 
 ## Set up signing privately
 
@@ -33,11 +40,11 @@ Verification mounts the DMG read-only and always attempts detach. It checks both
 
 Native verification requires macOS with Gatekeeper enabled. Unit tests cannot prove Apple's acceptance, trust policy on another Mac, or browser-download installation behavior. Complete a real notarized candidate and a clean-Mac download/install check before publishing. Windows remains an unsigned NSIS installer. Its filename, non-empty PE payload, and checksum checks do not establish Windows signature trust or installation behavior.
 
-## Stage without publishing
+## How a draft is staged
 
-After reviewing verification evidence, dispatch with `stage_draft` enabled. Both platform builds and the exact artifact-set check must pass before staging.
+Both platform builds and the exact artifact-set check must pass before staging.
 
-Before building, `preflight` uses `contents:read` to check for a published release and an existing tag. The standalone `guard` command makes the same limited checks. Both commands reject any existing tag. Neither command can confirm the absence of drafts. GitHub's [release API](https://docs.github.com/en/rest/releases/releases#list-releases) exposes draft listings only to users with push access.
+Before building, `preflight` checks that the release notes exist. It uses `contents:read` to check for a published release and an existing tag. The standalone `guard` command makes the same limited checks. Both commands reject any existing tag. Neither command can confirm the absence of drafts. GitHub's [release API](https://docs.github.com/en/rest/releases/releases#list-releases) exposes draft listings only to users with push access.
 
 The staging job uses `contents:write` to inspect every page of releases, including drafts. It rejects multiple releases with the candidate tag. It rechecks the selected draft by release ID immediately before uploading installers, including after creating a new draft.
 

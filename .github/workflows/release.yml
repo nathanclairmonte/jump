@@ -1,6 +1,10 @@
 name: Release candidate
 
+# merging a version bump builds, verifies and stages a draft. publishing is always manual.
 on:
+  push:
+    branches: [main]
+    paths: [package.json]
   workflow_dispatch:
     inputs:
       confirm_version:
@@ -23,18 +27,25 @@ jobs:
   prepare:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.preflight.outputs.build }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
+          # a push can carry several commits, and the version is compared with the one before them
+          fetch-depth: 0
       - name: Check deliberate version and immutable release state
+        id: preflight
         env:
           GH_TOKEN: ${{ github.token }}
           CONFIRM_VERSION: ${{ inputs.confirm_version }}
-        run: python3 scripts/release.py preflight --sha "$GITHUB_SHA" --confirm-version "$CONFIRM_VERSION"
+          BEFORE: ${{ github.event.before }}
+        run: python3 scripts/release.py preflight --sha "$GITHUB_SHA" --confirm-version "$CONFIRM_VERSION" --before "$BEFORE"
 
   macos:
     needs: prepare
+    if: needs.prepare.outputs.build == 'true'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -77,6 +88,7 @@ jobs:
 
   windows:
     needs: prepare
+    if: needs.prepare.outputs.build == 'true'
     runs-on: windows-latest
     defaults:
       run:
@@ -120,7 +132,7 @@ jobs:
 
   stage:
     needs: [prepare, macos, windows, verify]
-    if: inputs.stage_draft
+    if: github.event_name == 'push' || inputs.stage_draft
     runs-on: ubuntu-latest
     permissions:
       contents: write
